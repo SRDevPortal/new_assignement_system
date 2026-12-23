@@ -1,0 +1,89 @@
+{
+  "doctype": "DocType",
+  "name": "International Routing Rule",
+  "module": "New Assignement System",
+  "issingle": 0,
+  "istable": 0,
+  "autoname": "hash",
+  "engine": "InnoDB",
+  "field_order": [
+    "enabled",
+    "pipeline",
+    "active_pipeline",
+    "target_type",
+    "user",
+    "members",
+    "last_assigned_user",
+    "last_assigned_at"
+  ],
+  "fields": [
+    {
+      "fieldname": "enabled",
+      "fieldtype": "Check",
+      "label": "Enabled",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "pipeline",
+      "fieldtype": "Link",
+      "label": "Pipeline",
+      "options": "SR Lead Pipeline",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "active_pipeline",
+      "fieldtype": "Data",
+      "label": "Active Pipeline",
+      "unique": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "print_hide": 1
+    },
+    {
+      "fieldname": "target_type",
+      "fieldtype": "Select",
+      "label": "Target Type",
+      "options": "Single User\nAgent Group",
+      "default": "Single User",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "user",
+      "fieldtype": "Link",
+      "label": "User",
+      "options": "User",
+      "in_list_view": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "members",
+      "fieldtype": "Table",
+      "label": "Members",
+      "options": "International Routing Member"
+    },
+    {
+      "fieldname": "last_assigned_user",
+      "fieldtype": "Link",
+      "label": "Last Assigned User",
+      "options": "User",
+      "read_only": 1
+    },
+    {
+      "fieldname": "last_assigned_at",
+      "fieldtype": "Datetime",
+      "label": "Last Assigned At",
+      "read_only": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1,
+      "delete": 1
+    }
+  ]
+}

@@ -40,6 +40,7 @@ def assign_lead(
 	lead_updates: dict | None = None,
 	triggered_by: str | None = None,
 	ignore_permissions: bool = False,
+	international_rule: str | None = None,
 ) -> dict:
 	if not new_owner:
 		frappe.throw("New owner is required.")
@@ -105,7 +106,11 @@ def assign_lead(
 				pipeline=pipeline,
 				lead_updates=lead_updates,
 				triggered_by=triggered_by,
+				international_rule=international_rule,
 			)
+			if international_rule:
+				from new_assignement_system.engine.international import advance_rotation
+				advance_rotation(international_rule, new_owner)
 			frappe.db.commit()
 			return result
 
@@ -129,7 +134,7 @@ def assign_lead(
 		set_assignment_state(lead, "Assigned", reason=reason or "Lead already assigned", rule=rule)
 		return {"status": "skipped", "reason": "already_assigned", "owner": new_owner}
 
-	return _assign_lead_unchecked(
+	result = _assign_lead_unchecked(
 		lead,
 		new_owner,
 		row=row,
@@ -143,7 +148,12 @@ def assign_lead(
 		pipeline=pipeline,
 		lead_updates=lead_updates,
 		triggered_by=triggered_by,
+		international_rule=international_rule,
 	)
+	if international_rule:
+		from new_assignement_system.engine.international import advance_rotation
+		advance_rotation(international_rule, new_owner)
+	return result
 
 
 def _assign_lead_unchecked(
@@ -161,6 +171,7 @@ def _assign_lead_unchecked(
 	pipeline: str | None = None,
 	lead_updates: dict | None = None,
 	triggered_by: str | None = None,
+	international_rule: str | None = None,
 ) -> dict:
 	frappe.flags.new_assignement_system_in_progress = True
 	try:
@@ -177,6 +188,11 @@ def _assign_lead_unchecked(
 		frappe.flags.new_assignement_system_in_progress = False
 
 	action = "Reassigned" if old_owner else "Assigned"
+	metadata = snapshot_json(row)
+	if international_rule:
+		from new_assignement_system.engine.context import snapshot
+		metadata = frappe.as_json(dict(snapshot(row), international_rule=international_rule,
+			selection="assigned", selected_user=new_owner, fallback=None))
 	log_assignment(
 		lead=lead,
 		action=action,
@@ -187,7 +203,7 @@ def _assign_lead_unchecked(
 		queue=queue,
 		triggered_by=triggered_by,
 		reason=reason,
-		metadata_snapshot=snapshot_json(row),
+		metadata_snapshot=metadata,
 	)
 	set_assignment_state(
 		lead,
@@ -276,6 +292,11 @@ def auto_assign_lead(lead: str, *, event_type: str = "Manual", queue: str | None
 	if not allowed:
 		return _skip(lead, reason, event_type, queue, row=row)
 	set_assignment_state(lead, "Processing", reason=f"Evaluating {event_type} assignment", increment_attempts=True)
+
+	from new_assignement_system.engine.international import route
+	international = route(row, event_type, queue, assign_lead)
+	if international:
+		return international
 
 	rule = match_rule(row, event_type=event_type)
 	if not rule:
@@ -448,7 +469,8 @@ def can_auto_assign_lead(lead: str, *, event_type: str = "Manual") -> bool:
 	if not allowed:
 		return False
 
-	return bool(match_rule(row, event_type=event_type) or settings.fallback_user)
+	from new_assignement_system.engine.international import enabled, foreign
+	return bool((not row.lead_owner and enabled() and foreign(row)) or match_rule(row, event_type=event_type) or settings.fallback_user)
 
 
 def can_auto_unassign_lead(lead: str, *, event_type: str = "Update") -> bool:

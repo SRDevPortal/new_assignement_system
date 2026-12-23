@@ -45,6 +45,7 @@ OPTIONAL_FIELDS = (
 	"sr_assignment_stage",
 	"sr_assignment_next_attempt_at",
 	"mobile_no",
+	"phone",
 )
 
 

@@ -1,0 +1,28 @@
+{
+  "doctype": "DocType",
+  "name": "International Routing Settings",
+  "module": "New Assignement System",
+  "issingle": 1,
+  "istable": 0,
+  "engine": "InnoDB",
+  "field_order": [
+    "enabled"
+  ],
+  "fields": [
+    {
+      "fieldname": "enabled",
+      "fieldtype": "Check",
+      "label": "Enabled",
+      "in_list_view": 1
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1,
+      "delete": 0
+    }
+  ]
+}

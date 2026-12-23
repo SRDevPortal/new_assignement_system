@@ -59,6 +59,17 @@ def process_assignment_queue_item(queue_name: str) -> dict | None:
 		return {"status": "cancelled", "reason": "lead_missing"}
 
 	try:
+		if row.event_type == "Bulk" and frappe.parse_json(
+			frappe.db.get_value("New Assignement System Queue", queue_name, "metadata_snapshot") or "{}"
+		).get("international_preview"):
+			from new_assignement_system.engine import international
+			lead = international.get_lead_context(row.lead, for_update=True)
+			if not international.enabled() or not international.ready(lead):
+				frappe.db.set_value("New Assignement System Queue", queue_name, {
+					"status": "Skipped", "locked_by": None, "locked_at": None,
+				})
+				frappe.db.commit()
+				return {"status": "skipped"}
 		set_assignment_state(row.lead, "Processing", reason=f"Processing {row.event_type}", increment_attempts=True)
 		if row.event_type == "Unassign":
 			result = auto_unassign_lead(row.lead, event_type=row.event_type, queue=queue_name)

@@ -21,6 +21,7 @@ def enqueue_lead(
 	priority: int = 100,
 	rule: str | None = None,
 	process_now: bool = True,
+	international_preview: bool = False,
 ) -> str | None:
 	if not frappe.db.exists("DocType", QUEUE_DOCTYPE):
 		return None
@@ -50,7 +51,7 @@ def enqueue_lead(
 			"rule": rule,
 			"next_retry_at": now_datetime(),
 			"metadata_hash": snapshot_hash(row),
-			"metadata_snapshot": snapshot_json(row),
+			"metadata_snapshot": frappe.as_json({"international_preview": True}) if international_preview else snapshot_json(row),
 		}
 	)
 	doc.insert(ignore_permissions=True)

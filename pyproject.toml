@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 
 dependencies = [
+    "phonenumbers>=8.13.55,<9",
     # "frappe~=15.0.0"  # Installed and managed by bench
 ]
 
