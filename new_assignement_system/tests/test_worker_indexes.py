@@ -16,6 +16,16 @@ class WorkerIndexTests(TestCase):
                 self.assertEqual(indexes.install(target,apply=True)['status'],'already_present')
             db.sql.assert_called_once()
 
+    def test_retry_lookup_index_covers_newest_action_and_is_opt_in(self):
+        db = MagicMock()
+        db.sql.return_value = [frappe._dict(INDEX_NAME="PRIMARY", COLUMN_NAME="name", SUB_PART=None)]
+        with patch.object(frappe, "db", db):
+            plan = indexes.install("queue_retry")
+        db.sql.assert_called_once()
+        self.assertEqual(plan["status"], "planned")
+        self.assertIn("ALTER TABLE `tabNew Assignement System Log`", plan["sql"])
+        self.assertIn("(`queue`, `lead`, `status`, `creation`, `action`)", plan["sql"])
+
     def test_default_only_returns_plan(self):
         db=MagicMock();db.sql.return_value=[frappe._dict(INDEX_NAME='PRIMARY',COLUMN_NAME='name',SUB_PART=None)]
         with patch.object(frappe,'db',db):

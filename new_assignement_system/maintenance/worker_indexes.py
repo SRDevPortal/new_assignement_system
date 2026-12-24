@@ -8,6 +8,10 @@ import frappe
 TARGETS = {
     'lead_capacity': ('tabCRM Lead', 'idx_nas_owner_status_converted',
                       ('lead_owner', 'status', 'converted')),
+    # mark_retry checks the latest committed action while holding the queue row.
+    # Keep creation before action so the IN filter does not force a filesort.
+    'queue_retry': ('tabNew Assignement System Log', 'idx_nas_queue_retry',
+                    ('queue','lead','status','creation','action')),
     'assignment': ('tabNew Assignement System Log', 'idx_nas_rule_owner_status_action_created',
                    ('rule','new_owner','status','action','creation')),
     'chat_report': ('tabChat Message', 'idx_chat_sender_creation_delivery',
