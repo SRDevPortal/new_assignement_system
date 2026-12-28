@@ -10,7 +10,7 @@ from new_assignement_system.integrations.role_permissions import (
 	ensure_can_manage_lead,
 	ensure_target_in_managed_team,
 )
-from new_assignement_system.settings import get_settings
+from new_assignement_system.settings import get_bulk_queue, get_settings
 
 
 def _as_list(value) -> list[str]:
@@ -51,8 +51,8 @@ def assign_crm_leads(leads, new_owner: str) -> dict:
 	settings = get_settings()
 	if len(names) > int(settings.bulk_inline_limit or 20):
 		frappe.enqueue(
-			"new_assignement_system.jobs.bulk_assign",
-			queue=settings.bulk_queue,
+			"new_assignement_system.jobs.bulk_assign_batch",
+			queue=get_bulk_queue(settings),
 			timeout=1800,
 			leads=names,
 			new_owner=new_owner,
@@ -68,6 +68,7 @@ def assign_crm_leads(leads, new_owner: str) -> dict:
 			reason="Manual assignment",
 			triggered_by=frappe.session.user,
 			ignore_permissions=True,
+			manual=True,
 		))
 	assigned = sum(1 for result in results if result.get("status") == "ok")
 	return {
@@ -101,7 +102,7 @@ def clear_crm_leads(leads) -> dict:
 		return {"status": "queued", "count": len(names)}
 
 	for lead in names:
-		clear_lead_assignment(lead, reason="Manual clear", triggered_by=frappe.session.user)
+		clear_lead_assignment(lead, reason="Manual clear", triggered_by=frappe.session.user, manual=True)
 	return {"status": "ok", "count": len(names)}
 
 

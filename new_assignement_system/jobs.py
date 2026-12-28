@@ -48,7 +48,16 @@ def process_assignment_queue_item(queue_name: str) -> dict | None:
 	if not row:
 		frappe.db.rollback()
 		return None
-	if not frappe.db.exists("CRM Lead", row.lead):
+	# Manual changes lock the lead first. Never wait on it while holding
+	# the queue claim. Rollback leaves this job eligible for the due scan.
+	try:
+		leads = frappe.db.sql(
+			"select lead_owner from `tabCRM Lead` where name=%s for update nowait", (row.lead,)
+		)
+	except frappe.QueryTimeoutError:
+		frappe.db.rollback()
+		return None
+	if not leads:
 		frappe.db.set_value(
 			"New Assignement System Queue",
 			queue_name,
@@ -59,6 +68,13 @@ def process_assignment_queue_item(queue_name: str) -> dict | None:
 		return {"status": "cancelled", "reason": "lead_missing"}
 
 	try:
+		if row.event_type in ("Insert", "Fresh FIFO") and leads[0][0]:
+			frappe.db.set_value("New Assignement System Queue", queue_name, {
+				"status": "Cancelled", "next_retry_at": None, "error": None,
+				"locked_by": None, "locked_at": None,
+			})
+			frappe.db.commit()
+			return {"status": "cancelled", "reason": "already_owned"}
 		if row.event_type == "Bulk" and frappe.parse_json(
 			frappe.db.get_value("New Assignement System Queue", queue_name, "metadata_snapshot") or "{}"
 		).get("international_preview"):
@@ -77,6 +93,15 @@ def process_assignment_queue_item(queue_name: str) -> dict | None:
 		else:
 			result = auto_assign_lead(row.lead, event_type=row.event_type, queue=queue_name)
 			status = "Assigned" if result.get("status") == "ok" else "Skipped"
+		# Capacity/rotation services may commit before returning. A manual
+		# action can have cancelled this claim while the locks were released.
+		if not frappe.db.sql(
+			"""select name from `tabNew Assignement System Queue`
+			where name=%s and status='Processing' and locked_by=%s for update nowait""",
+			(queue_name, row.locked_by),
+		):
+			frappe.db.rollback()
+			return {"status": "cancelled", "reason": "superseded"}
 		values = {
 			"status": status,
 			"error": None,
@@ -475,6 +500,36 @@ def repair_assignment_helpers() -> None:
 		sync_assignment_helpers(lead.name, lead.lead_owner)
 
 
+BULK_ASSIGN_BATCH_SIZE = 20
+
+
+def bulk_assign_batch(
+	leads: list[str], new_owner: str, reason: str | None = None,
+	updated: int = 0, skipped: int = 0,
+) -> dict:
+	"""Chain just one successor after the current batch commits, in input order."""
+	from new_assignement_system.settings import get_bulk_queue
+
+	result = bulk_assign(leads[:BULK_ASSIGN_BATCH_SIZE], new_owner, reason)
+	updated += result["updated"]
+	skipped += result["skipped"]
+	remaining = leads[BULK_ASSIGN_BATCH_SIZE:]
+	if remaining:
+		# Let enqueue errors fail the job visibly. Never report a partial run as done.
+		frappe.enqueue(
+			"new_assignement_system.jobs.bulk_assign_batch",
+			queue=get_bulk_queue(get_settings()),
+			timeout=1800,
+			leads=remaining,
+			new_owner=new_owner,
+			reason=reason,
+			updated=updated,
+			skipped=skipped,
+		)
+		return {"status": "queued", "updated": updated, "skipped": skipped, "remaining": len(remaining)}
+	return {"status": "ok", "updated": updated, "skipped": skipped}
+
+
 def bulk_assign(leads: list[str], new_owner: str, reason: str | None = None) -> dict:
 	from new_assignement_system.engine.service import assign_lead
 
@@ -485,7 +540,7 @@ def bulk_assign(leads: list[str], new_owner: str, reason: str | None = None) -> 
 	for lead in leads:
 		for attempt in range(3):
 			try:
-				result = assign_lead(lead, new_owner, reason=reason or "Bulk assignment", triggered_by="Bulk", ignore_permissions=True)
+				result = assign_lead(lead, new_owner, reason=reason or "Bulk assignment", triggered_by="Bulk", ignore_permissions=True, manual=True)
 				frappe.db.commit()
 				break
 			except (AssignmentBusy, frappe.QueryDeadlockError, frappe.QueryTimeoutError):
@@ -505,7 +560,7 @@ def bulk_clear(leads: list[str], reason: str | None = None) -> dict:
 
 	updated = 0
 	for lead in leads:
-		clear_lead_assignment(lead, reason=reason or "Bulk clear", triggered_by="Bulk")
+		clear_lead_assignment(lead, reason=reason or "Bulk clear", triggered_by="Bulk", manual=True)
 		updated += 1
 	frappe.db.commit()
 	return {"status": "ok", "updated": updated}

@@ -19,6 +19,7 @@ from new_assignement_system.engine.eligibility import (
 	is_fresh_lead,
 	is_user_session_available,
 )
+from new_assignement_system.engine.queue import cancel_superseded_work
 from new_assignement_system.engine.rules import match_rule, match_unassign_rule
 from new_assignement_system.engine.strategies import select_agent
 from new_assignement_system.engine.sync import clear_assignment_helpers, sync_assignment_helpers
@@ -40,6 +41,7 @@ def assign_lead(
 	lead_updates: dict | None = None,
 	triggered_by: str | None = None,
 	ignore_permissions: bool = False,
+	manual: bool = False,
 	international_rule: str | None = None,
 ) -> dict:
 	if not new_owner:
@@ -48,6 +50,8 @@ def assign_lead(
 		frappe.throw(f"Invalid or disabled user: {new_owner}")
 
 	settings = get_settings()
+	if manual and rule is None:
+		rule = ""  # Clear the previous automatic rule on successful manual assignment.
 	row = get_lead_context(lead, for_update=True)
 	old_owner = row.get("lead_owner")
 	allowed, _terminal, readiness_reason = evaluate_assignment_readiness(row, settings)
@@ -111,8 +115,13 @@ def assign_lead(
 			if international_rule:
 				from new_assignement_system.engine.international import advance_rotation
 				advance_rotation(international_rule, new_owner)
+			if manual:
+				cancel_superseded_work(lead)
 			frappe.db.commit()
 			return result
+
+	if manual:
+		cancel_superseded_work(lead)
 
 	if old_owner == new_owner:
 		apply_lead_updates(lead, source=source, pipeline=pipeline, lead_updates=lead_updates)
@@ -220,9 +229,12 @@ def clear_lead_assignment(
 	reason: str | None = None,
 	queue: str | None = None,
 	triggered_by: str | None = None,
+	manual: bool = False,
 ) -> dict:
-	row = get_lead_context(lead)
+	row = get_lead_context(lead, for_update=True)
 	old_owner = row.get("lead_owner")
+	if manual:
+		cancel_superseded_work(lead)
 
 	frappe.flags.new_assignement_system_clear_in_progress = True
 	try:
@@ -244,7 +256,7 @@ def clear_lead_assignment(
 		reason=reason,
 		metadata_snapshot=snapshot_json(row),
 	)
-	set_assignment_state(lead, "Cancelled", reason=reason or "Assignment cleared")
+	set_assignment_state(lead, "Cancelled", reason=reason or "Assignment cleared", rule="" if manual else None)
 	return {"status": "ok", "action": "Unassigned", "old_owner": old_owner}
 
 

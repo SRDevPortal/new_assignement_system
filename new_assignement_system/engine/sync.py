@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import frappe
 from frappe.utils import now_datetime, nowdate
 
@@ -52,18 +54,18 @@ def _sync_todo(lead: str, owner: str | None, *, description: str | None = None) 
 		""",
 		(now_datetime(), frappe.session.user, lead, owner, owner),
 	)
-	if not owner:
-		return False
-
-	if frappe.db.exists(
-		"ToDo",
-		{
-			"reference_type": "CRM Lead",
-			"reference_name": lead,
-			"allocated_to": owner,
-			"status": "Open",
-		},
-	):
+	# Direct SQL and db_insert bypass ToDo.update_in_reference. Use a
+	# current read so a repeatable-read snapshot cannot hide an open task.
+	active = frappe.db.sql(
+		"""select allocated_to from `tabToDo`
+		where reference_type='CRM Lead' and reference_name=%s
+		  and status not in ('Closed','Cancelled') and allocated_to is not null
+		order by creation asc for update""",
+		(lead,),
+	)
+	users = list(dict.fromkeys(user for (user,) in active if user))
+	if not owner or owner in users:
+		_write_assignees(lead, users)
 		return False
 
 	todo = frappe.new_doc("ToDo")
@@ -85,7 +87,12 @@ def _sync_todo(lead: str, owner: str | None, *, description: str | None = None) 
 		}
 	)
 	todo.db_insert()
+	_write_assignees(lead, [*users, owner])
 	return True
+
+
+def _write_assignees(lead: str, users: list[str]) -> None:
+	frappe.db.set_value("CRM Lead", lead, {"_assign": json.dumps(users) if users else ""}, update_modified=False)
 
 
 def _sync_docshare(lead: str, owner: str | None) -> None:

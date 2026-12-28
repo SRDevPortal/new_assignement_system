@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import frappe
 import pymysql
-from new_assignement_system.engine import eligibility, queue, strategies
+from new_assignement_system.engine import eligibility, queue, strategies, sync
 
 
 class Database:
@@ -82,14 +82,20 @@ class MariaDBContentionTests(TestCase):
         cls.db.sql('''CREATE TABLE `tabNew Assignement System Queue` (
             name varchar(140) PRIMARY KEY, lead varchar(140), event_type varchar(40),
             status varchar(40), attempts int DEFAULT 0, capacity_waits int DEFAULT 0,
-            next_retry_at datetime(6), locked_by varchar(140), locked_at datetime(6)
+            next_retry_at datetime(6), locked_by varchar(140), locked_at datetime(6),
+            modified datetime(6), modified_by varchar(140), error text
         ) ENGINE=InnoDB''')
         cls.db.sql('''CREATE TABLE `tabNew Assignement System Log` (
             name int PRIMARY KEY AUTO_INCREMENT, rule varchar(140), new_owner varchar(140),
             action varchar(140), status varchar(140), creation datetime(6),
             INDEX idx_nas_rule_owner_status_action_created (rule,new_owner,status,action,creation)
         ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC''')
-        cls.db.sql('CREATE TABLE `tabCRM Lead` (\n            name varchar(140) PRIMARY KEY, lead_owner varchar(140), status varchar(40),\n            converted int DEFAULT 0,\n            INDEX idx_nas_owner_status_converted (lead_owner,status,converted)\n        ) ENGINE=InnoDB')
+        cls.db.sql('''CREATE TABLE `tabToDo` (
+            name varchar(140) PRIMARY KEY, reference_type varchar(140), reference_name varchar(140),
+            allocated_to varchar(140), status varchar(40), creation datetime(6),
+            modified datetime(6), modified_by varchar(140)
+        ) ENGINE=InnoDB''')
+        cls.db.sql('CREATE TABLE `tabCRM Lead` (\n            name varchar(140) PRIMARY KEY, lead_owner varchar(140), status varchar(40),\n            converted int DEFAULT 0, _assign text,\n            INDEX idx_nas_owner_status_converted (lead_owner,status,converted)\n        ) ENGINE=InnoDB')
         cls.a.commit()
 
     @classmethod
@@ -109,8 +115,67 @@ class MariaDBContentionTests(TestCase):
         self.db.sql('DELETE FROM `tabNew Assignement System Queue`')
         self.db.sql('DELETE FROM `tabNew Assignement System Log`')
         self.db.sql("DELETE FROM `tabCRM Lead`")
+        self.db.sql("DELETE FROM `tabToDo`")
         self.db.sql("INSERT INTO `tabNew Assignement System Queue` (name,lead,event_type,status) VALUES ('Q','L','Insert','Pending')")
         self.a.commit()
+
+    def test_manual_queue_cancellation_is_transactional(self):
+        table = "`tabNew Assignement System Queue`"
+        self.db.sql(f"UPDATE {table} SET status='Retry', next_retry_at=NOW()")
+        self.db.sql(f"INSERT INTO {table} (name,lead,status) VALUES ('other','B','Pending'), ('done','L','Assigned')")
+        self.a.commit()
+        with patch.object(frappe, 'session', frappe._dict(user='manager')), patch.object(frappe, 'db', self.db):
+            queue.cancel_superseded_work('L')
+            self.a.rollback()
+            self.assertEqual(self.db.sql(f"SELECT status FROM {table} WHERE name='Q'")[0][0], 'Retry')
+            queue.cancel_superseded_work('L')
+            self.a.commit()
+        with patch.object(frappe, 'db', Database(self.b)):
+            self.assertIsNone(queue.try_lock('Q'))
+        self.assertEqual(dict(self.db.sql(f"SELECT name,status FROM {table}")),
+                         {'Q': 'Cancelled', 'other': 'Pending', 'done': 'Assigned'})
+
+    def test_todo_and_assignment_list_follow_manual_changes(self):
+        self.db.sql("INSERT INTO `tabCRM Lead` (name, _assign) VALUES ('L', '')")
+        self.db.sql("""INSERT INTO `tabToDo` (name,reference_type,reference_name,status,allocated_to)
+                       VALUES ('old','CRM Lead','L','Open','previous')""")
+        todo = frappe._dict()
+        todo.db_insert = lambda: self.db.sql(
+            "INSERT INTO `tabToDo` (name,reference_type,reference_name,status,allocated_to) VALUES (%s,%s,%s,%s,%s)",
+            (todo.name,todo.reference_type,todo.reference_name,todo.status,todo.allocated_to))
+        with (patch.object(frappe, 'db', self.db), patch.object(frappe, 'session', frappe._dict(user='manager')),
+              patch.object(frappe, 'new_doc', return_value=todo), patch.object(frappe, 'generate_hash', return_value='new'),
+              patch.object(sync, 'now_datetime', return_value=datetime(2026,12,28)), patch.object(sync, 'nowdate', return_value='2026-12-28')):
+            self.assertTrue(sync._sync_todo('L', 'mis'))
+            self.assertEqual(self.db.sql("SELECT _assign FROM `tabCRM Lead`")[0][0], '["mis"]')
+            self.db.sql("UPDATE `tabCRM Lead` SET _assign=''")
+            self.assertFalse(sync._sync_todo('L', 'mis'))
+            self.assertEqual(self.db.sql("SELECT _assign FROM `tabCRM Lead`")[0][0], '["mis"]')
+            self.assertEqual(self.db.sql("SELECT allocated_to FROM `tabToDo` WHERE status='Open'"), (('mis',),))
+            self.assertFalse(sync._sync_todo('L', None))
+            self.assertEqual(self.db.sql("SELECT _assign FROM `tabCRM Lead`")[0][0], '')
+            self.assertFalse(self.db.sql("SELECT name FROM `tabToDo` WHERE status='Open'"))
+
+    def test_rule_save_bounds_lock_and_restores_session(self):
+        from new_assignement_system.new_assignement_system.doctype.new_assignement_system_rule.new_assignement_system_rule import _rule_lock_budget
+        self.db.sql("UPDATE `tabNew Assignement System Queue` SET status='Processing' WHERE name='Q'")
+        other = Database(self.b)
+        other.db_type = 'mariadb'
+        timeout = "SELECT @@SESSION.innodb_lock_wait_timeout"
+        original = other.sql(timeout)
+        read = "SELECT name FROM `tabNew Assignement System Queue` WHERE name='Q' FOR UPDATE"
+        with patch.object(frappe, "db", other), patch.object(frappe, "_", side_effect=str), \
+                patch.object(frappe, "throw", side_effect=frappe.ValidationError("busy")):
+            with self.assertRaises(frappe.ValidationError):
+                with _rule_lock_budget():
+                    self.assertLessEqual(other.sql(timeout)[0][0], 2)
+                    other.sql(read)
+            self.assertEqual(other.sql(timeout), original)
+            self.a.rollback()
+            with _rule_lock_budget():
+                self.assertEqual(other.sql(read)[0][0], "Q")
+            self.assertEqual(other.sql(timeout), original)
+        self.b.rollback()
 
     def test_second_worker_cannot_claim_locked_or_committed_processing_item(self):
         with patch.object(frappe, 'db', self.db):
@@ -167,12 +232,12 @@ class MariaDBContentionTests(TestCase):
         self.assertIn('Using index',plan.Extra)
 
     def test_capacity_count_fails_fast_then_reads_latest_committed_capacity(self):
-        self.db.sql("INSERT INTO `tabCRM Lead` VALUES ('L', 'agent', 'New', 0)")
+        self.db.sql("INSERT INTO `tabCRM Lead` (name,lead_owner,status,converted) VALUES ('L', 'agent', 'New', 0)")
         self.a.commit()
         # Establish a stale REPEATABLE READ snapshot before the competing commit.
         with self.b.cursor() as cursor:
             cursor.execute("SELECT COUNT(*) FROM `tabCRM Lead`")
-        self.db.sql("INSERT INTO `tabCRM Lead` VALUES ('L2', 'agent', 'New', 0)")
+        self.db.sql("INSERT INTO `tabCRM Lead` (name,lead_owner,status,converted) VALUES ('L2', 'agent', 'New', 0)")
         started = time.monotonic()
         with patch.object(frappe, "db", Database(self.b)):
             with self.assertRaises(frappe.QueryTimeoutError):
@@ -186,11 +251,11 @@ class MariaDBContentionTests(TestCase):
         self.b.rollback()
 
     def test_capacity_uses_current_read_even_with_older_snapshot(self):
-        self.db.sql("INSERT INTO `tabCRM Lead` VALUES ('L', 'agent', 'New', 0)")
+        self.db.sql("INSERT INTO `tabCRM Lead` (name,lead_owner,status,converted) VALUES ('L', 'agent', 'New', 0)")
         self.a.commit()
         with self.b.cursor() as cursor:
             cursor.execute("SELECT COUNT(*) FROM `tabCRM Lead`")
-        self.db.sql("INSERT INTO `tabCRM Lead` VALUES ('L2', 'agent', 'New', 0)")
+        self.db.sql("INSERT INTO `tabCRM Lead` (name,lead_owner,status,converted) VALUES ('L2', 'agent', 'New', 0)")
         self.a.commit()
         with patch.object(frappe, "db", Database(self.b)):
             count = eligibility.get_agent_fresh_lead_count("agent", "New", for_update=True)

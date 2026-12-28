@@ -62,6 +62,18 @@ def enqueue_lead(
 	return doc.name
 
 
+def cancel_superseded_work(lead: str) -> None:
+	"""Called with the lead locked, before committing a manual owner change."""
+	frappe.db.sql(
+		"""update `tabNew Assignement System Queue`
+		set status='Cancelled', next_retry_at=null, locked_at=null, locked_by=null,
+		    error=null, modified=%s, modified_by=%s
+		where lead=%s and (status in ('Pending','Retry','Processing')
+		    or (status='Failed' and attempts < 5))""",
+		(now_datetime(), frappe.session.user, lead),
+	)
+
+
 def enqueue_queue_item(queue_name: str, *, queue: str | None = None) -> None:
 	settings = get_settings()
 	frappe.enqueue(

@@ -59,6 +59,7 @@ class WorkerContentionTests(TestCase):
     def test_job_rolls_back_before_recording_contention(self):
         events = []
         db = MagicMock()
+        db.sql.return_value = [(None,)]
         db.exists.return_value = True
         db.rollback.side_effect = lambda: events.append('rollback')
         row = frappe._dict(name='Q', lead='L', event_type='Insert', attempts=1, locked_by='token')
@@ -74,6 +75,7 @@ class WorkerContentionTests(TestCase):
     def test_capacity_hold_does_not_consume_technical_attempt(self):
         db = MagicMock()
         db.exists.return_value = True
+        db.sql.return_value = [(None,)]
         row = frappe._dict(name='Q', lead='L', event_type='Insert', attempts=3, capacity_waits=4)
         with patch.object(frappe, 'db', db), \
              patch.object(jobs, 'try_lock', return_value=row), \
@@ -89,6 +91,35 @@ class WorkerContentionTests(TestCase):
         self.assertEqual(values['status'], 'Retry')
         self.assertEqual(state.call_args.args[1], 'Capacity Hold')
         self.assertGreaterEqual(state.call_args.kwargs['retry_seconds'], 900)
+
+    def test_only_initial_routing_skips_owned_leads(self):
+        for event in ("Insert", "Fresh FIFO", "Reassign"):
+            db = MagicMock()
+            db.sql.return_value = [('mis',)]
+            row = frappe._dict(lead="L", event_type=event, locked_by="claim")
+            with (patch.object(frappe, "db", db), patch.object(jobs, "try_lock", return_value=row),
+                  patch.object(jobs, "set_assignment_state") as state,
+                  patch.object(jobs, "get_settings", return_value=frappe._dict(enable_fresh_slot_auto_refill=0)),
+                  patch.object(jobs, "auto_assign_lead", return_value={"status":"ok"}) as auto):
+                jobs.process_assignment_queue_item("Q")
+            if event == "Reassign":
+                auto.assert_called_once()
+            else:
+                auto.assert_not_called()
+                state.assert_not_called()
+                self.assertEqual(db.set_value.call_args.args[2]["status"], "Cancelled")
+
+    def test_cancelled_claim_cannot_restore_capacity_retry(self):
+        db = MagicMock()
+        db.sql.side_effect = [[(None,)], []]
+        row = frappe._dict(lead="L", event_type="Insert", locked_by="claim")
+        with (patch.object(frappe, "db", db), patch.object(jobs, "try_lock", return_value=row),
+              patch.object(jobs, "set_assignment_state") as state,
+              patch.object(jobs, "auto_assign_lead", return_value={"status":"skipped","reason":"No active agent below fresh lead limit"})):
+            result = jobs.process_assignment_queue_item("Q")
+        self.assertEqual(result["reason"], "superseded")
+        db.set_value.assert_not_called()
+        state.assert_called_once()
 
     def test_future_queue_item_is_not_claimed(self):
         db = MagicMock()

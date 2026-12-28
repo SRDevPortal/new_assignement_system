@@ -73,6 +73,16 @@ def get_settings() -> frappe._dict:
 	return data
 
 
+def get_bulk_queue(settings) -> str:
+	"""Use a provisioned bulk worker, otherwise keep large jobs off short."""
+	from frappe.utils.background_jobs import get_queues_timeout
+
+	queue = settings.get("bulk_queue")
+	if queue and queue != "short" and queue in get_queues_timeout():
+		return queue
+	return "long"
+
+
 def is_enabled() -> bool:
 	return bool(get_settings().enabled)
 

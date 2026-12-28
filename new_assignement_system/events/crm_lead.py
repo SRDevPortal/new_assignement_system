@@ -6,7 +6,7 @@ from new_assignement_system.number_privacy import mask_text
 from frappe.utils import cint
 
 from new_assignement_system.engine.eligibility import would_exceed_fresh_lead_limit
-from new_assignement_system.engine.queue import enqueue_lead
+from new_assignement_system.engine.queue import cancel_superseded_work, enqueue_lead
 from new_assignement_system.engine.lead_state import set_assignment_state
 from new_assignement_system.engine.rules import match_rule
 from new_assignement_system.engine.service import (
@@ -106,7 +106,19 @@ def on_update(doc, method: str | None = None) -> None:
 		frappe.db.after_commit.add(lambda agent=agent: _enqueue_fresh_refill_for_agent(agent))
 
 	if doc.has_value_changed("lead_owner"):
-		sync_assignment_helpers(doc.name, doc.get("lead_owner"))
+		owner = doc.get("lead_owner")
+		sync_assignment_helpers(doc.name, owner)
+		# on_update also runs after insert. Preserve the new lead's initial job.
+		if doc.get_doc_before_save():
+			cancel_superseded_work(doc.name)
+			if owner:
+				allowed, _, reason = evaluate_assignment_readiness(frappe._dict(doc.as_dict()), settings)
+				set_assignment_state(
+					doc.name, "Assigned" if allowed else "Review Required",
+					reason=reason or "Lead owner changed", rule="",
+				)
+			else:
+				set_assignment_state(doc.name, "Cancelled", reason="Lead owner cleared", rule="")
 		return
 
 	if _assign_by_status_change(doc):

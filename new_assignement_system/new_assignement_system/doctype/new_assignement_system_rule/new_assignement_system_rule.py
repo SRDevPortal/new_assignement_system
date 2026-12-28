@@ -1,12 +1,58 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import frappe
 from frappe.model.document import Document
 
 from new_assignement_system.integrations.team import get_active_team_members
 
 
+@contextmanager
+def _rule_lock_budget():
+	"""Bound only the rule's own lock waits. Never commit or retry a partial save."""
+	if frappe.db.db_type != "mariadb":
+		yield
+		return
+	previous = frappe.db.sql("SELECT @@SESSION.innodb_lock_wait_timeout")[0][0]
+	if previous > 2:
+		frappe.db.sql("SET SESSION innodb_lock_wait_timeout=2")
+	try:
+		yield
+	except frappe.QueryTimeoutError:
+		frappe.throw(frappe._("This assignment rule is busy. Keep your edits and retry in a few seconds."))
+	finally:
+		if previous > 2:
+			frappe.db.sql("SET SESSION innodb_lock_wait_timeout=%s", (previous,))
+
+
 class NewAssignementSystemRule(Document):
+	def check_if_latest(self):
+		if self.is_new():
+			return super().check_if_latest()
+		with _rule_lock_budget():
+			return super().check_if_latest()
+
+	def db_insert(self, ignore_if_duplicate=False):
+		if not ignore_if_duplicate:
+			self._check_duplicate_rule_name()
+		with _rule_lock_budget():
+			return super().db_insert(ignore_if_duplicate=ignore_if_duplicate)
+
+	def _check_duplicate_rule_name(self):
+		# Use a permission-filtered read; the unique constraint still handles races.
+		if not self.rule_name or self.flags.ignore_permissions or not frappe.has_permission(self.doctype, "read"):
+			return
+		rows = frappe.get_list(self.doctype, filters={"rule_name": self.rule_name.strip()},
+			fields=["name", "enabled"], limit_page_length=1)
+		if rows:
+			message = (
+				frappe._("A disabled rule already has this name. Review it in the rule list or use another name.")
+				if not rows[0].enabled else
+				frappe._("An enabled rule already has this name. Review it in the rule list or use another name.")
+			)
+			frappe.throw(message, frappe.DuplicateEntryError)
+
 	def validate(self) -> None:
 		if self.priority is None:
 			self.priority = 100

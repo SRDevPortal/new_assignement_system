@@ -8,6 +8,20 @@ records such as ToDo and DocShare through a central assignment service.
 Assignment rules contain their own user pool. A user is eligible only when the
 user account is enabled and an active, non-expired Frappe session exists.
 
+## Manual bulk assignments
+
+The existing inline limit and permission checks still apply. Requests above the
+limit use the configured bulk queue when registered with Frappe, falling back
+to long for a missing queue or short. Verify that a worker consumes the chosen
+queue before rollout. Deploy workers with bulk_assign_batch before switching
+web processes. Previously queued bulk_assign jobs still use the old entry point.
+
+Each job processes up to 20 leads in order and enqueues one successor if needed.
+Individual commits and contention retries remain in bulk_assign. If a worker
+or enqueue fails, check the failed job and current owners before resuming
+unfinished leads. Earlier changes can already be committed. Drain new jobs
+before rolling workers back. Monitor queue age and assignment completion time.
+
 ## Customer number privacy
 
 When Customer Number Privacy is enabled, the assignment system keeps original
