@@ -92,7 +92,7 @@ def _sync_todo(lead: str, owner: str | None, *, description: str | None = None) 
 
 
 def _write_assignees(lead: str, users: list[str]) -> None:
-	frappe.db.set_value("CRM Lead", lead, {"_assign": json.dumps(users) if users else ""}, update_modified=False)
+	frappe.db.set_value("CRM Lead", lead, {"_assign": json.dumps(users)}, update_modified=False)
 
 
 def _sync_docshare(lead: str, owner: str | None) -> None:

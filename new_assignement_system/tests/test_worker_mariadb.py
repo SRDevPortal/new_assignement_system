@@ -153,7 +153,7 @@ class MariaDBContentionTests(TestCase):
             self.assertEqual(self.db.sql("SELECT _assign FROM `tabCRM Lead`")[0][0], '["mis"]')
             self.assertEqual(self.db.sql("SELECT allocated_to FROM `tabToDo` WHERE status='Open'"), (('mis',),))
             self.assertFalse(sync._sync_todo('L', None))
-            self.assertEqual(self.db.sql("SELECT _assign FROM `tabCRM Lead`")[0][0], '')
+            self.assertEqual(self.db.sql("SELECT _assign FROM `tabCRM Lead`")[0][0], '[]')
             self.assertFalse(self.db.sql("SELECT name FROM `tabToDo` WHERE status='Open'"))
 
     def test_rule_save_bounds_lock_and_restores_session(self):

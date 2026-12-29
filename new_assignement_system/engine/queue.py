@@ -106,7 +106,7 @@ def mark_retry(queue_name: str, error: str, attempts: int, *, claim=None, busy=F
 		# The failed transaction has already been rolled back by the caller.
 		# Reacquire NOWAIT and refuse to overwrite a competing/newer claimant.
 		rows = frappe.db.sql(
-			"""select status, attempts, locked_by from `tabNew Assignement System Queue`
+			"""select status, attempts, locked_by, next_retry_at from `tabNew Assignement System Queue`
 			where name=%s for update nowait""", (queue_name,), as_dict=True,
 		)
 		if not rows:
@@ -116,6 +116,9 @@ def mark_retry(queue_name: str, error: str, attempts: int, *, claim=None, busy=F
 			if current.locked_by != claim.locked_by:
 				return
 		elif current.status not in {"Pending", "Retry"} or int(current.attempts or 0) != attempts - 1:
+			return
+		elif current.get("next_retry_at") and frappe.utils.get_datetime(current.next_retry_at) > now_datetime():
+			# A newer contention retry can have the same attempt count.
 			return
 		# Some assignment services commit business state before the queue row.
 		# A retry must not repeat an already committed assignment/unassignment.
@@ -133,10 +136,14 @@ def mark_retry(queue_name: str, error: str, attempts: int, *, claim=None, busy=F
 			return
 	if busy:
 		attempts = max(0, attempts - 1)
-	status = "Failed" if attempts >= 5 else "Retry"
-	if busy:
-		status = "Retry"
-	next_retry_at = add_to_date(now_datetime(), seconds=60 if busy else 60 * min(30, max(1, attempts * 2)))
+		# The due scanner runs once per minute. Spread competitors over
+		# multiple scans and reshuffle on each claim to avoid repeated collisions.
+		token = claim.get("locked_by") if claim else None
+		delay = 30 + int(sha256((token or queue_name).encode()).hexdigest()[:8], 16) % 120
+	else:
+		delay = 60 * min(30, max(1, attempts * 2))
+	status = "Failed" if not busy and attempts >= 5 else "Retry"
+	next_retry_at = add_to_date(now_datetime(), seconds=delay)
 	frappe.db.set_value(
 		QUEUE_DOCTYPE,
 		queue_name,

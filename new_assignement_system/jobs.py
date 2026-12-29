@@ -132,9 +132,15 @@ def process_assignment_queue_item(queue_name: str) -> dict | None:
 		frappe.db.commit()
 		return result
 	except Exception as exc:
-		error = frappe.get_traceback()
+		busy = isinstance(exc, AssignmentBusy)
+		error = str(exc) if busy else frappe.get_traceback()
 		frappe.db.rollback()
-		mark_retry(queue_name, error, row.attempts, claim=row, busy=isinstance(exc, AssignmentBusy))
+		try:
+			mark_retry(queue_name, error, row.attempts, claim=row, busy=busy)
+		except frappe.QueryTimeoutError:
+			# A competing claim owns the row. The due scan recovers rolled-back work.
+			frappe.db.rollback()
+			return None
 		frappe.db.commit()
 		return None
 

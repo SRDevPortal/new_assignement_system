@@ -72,6 +72,29 @@ class WorkerContentionTests(TestCase):
         self.assertEqual(events, ['rollback', 'retry'])
         self.assertTrue(retry.call_args.kwargs['busy'])
 
+        self.assertEqual(retry.call_args.args[1], "busy")
+
+    def test_busy_retries_spread_and_preserve_failure_budget(self):
+        db = MagicMock()
+        db.sql.return_value = [frappe._dict(status="Retry", attempts=2)]
+        db.get_value.return_value = None
+        now = datetime(2026, 12, 29, 10)
+        delays = set()
+        with patch.object(frappe, "db", db), patch.object(frappe, "conf", {}), patch.object(queue, "now_datetime", return_value=now):
+            for i in range(32):
+                claim = frappe._dict(lead="L", locked_by=str(i))
+                queue.mark_retry("Q", "busy", 3, claim=claim, busy=True)
+                values = db.set_value.call_args.args[2]
+                self.assertEqual((values["status"], values["attempts"]), ("Retry", 2))
+                delay = (values["next_retry_at"] - now).total_seconds()
+                self.assertTrue(30 <= delay < 150)
+                delays.add(delay)
+            self.assertGreater(max(delays) - min(delays), 60)
+            db.sql.return_value[0].next_retry_at = values["next_retry_at"]
+            db.set_value.reset_mock()
+            queue.mark_retry("Q", "busy", 3, claim=claim, busy=True)
+            db.set_value.assert_not_called()
+
     def test_capacity_hold_does_not_consume_technical_attempt(self):
         db = MagicMock()
         db.exists.return_value = True
