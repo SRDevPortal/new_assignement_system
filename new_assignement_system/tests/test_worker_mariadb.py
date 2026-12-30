@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import frappe
 import pymysql
+from new_assignement_system import jobs
 from new_assignement_system.engine import eligibility, queue, strategies, sync
 
 
@@ -95,7 +96,7 @@ class MariaDBContentionTests(TestCase):
             allocated_to varchar(140), status varchar(40), creation datetime(6),
             modified datetime(6), modified_by varchar(140)
         ) ENGINE=InnoDB''')
-        cls.db.sql('CREATE TABLE `tabCRM Lead` (\n            name varchar(140) PRIMARY KEY, lead_owner varchar(140), status varchar(40),\n            converted int DEFAULT 0, _assign text,\n            INDEX idx_nas_owner_status_converted (lead_owner,status,converted)\n        ) ENGINE=InnoDB')
+        cls.db.sql('CREATE TABLE `tabCRM Lead` (\n            name varchar(140) PRIMARY KEY, lead_owner varchar(140), status varchar(40),\n            converted int DEFAULT 0, _assign text, sr_assignment_stage varchar(40), sr_dedupe_stage varchar(40), sr_dedupe_result varchar(40),\n            INDEX idx_nas_owner_status_converted (lead_owner,status,converted)\n        ) ENGINE=InnoDB')
         cls.a.commit()
 
     @classmethod
@@ -260,4 +261,32 @@ class MariaDBContentionTests(TestCase):
         with patch.object(frappe, "db", Database(self.b)):
             count = eligibility.get_agent_fresh_lead_count("agent", "New", for_update=True)
         self.assertEqual(count, 2)
+        self.b.rollback()
+
+
+    def test_primary_notification_and_due_scan_cannot_both_release(self):
+        columns = ['name', 'lead_owner', 'sr_assignment_stage', 'sr_dedupe_stage', 'sr_dedupe_result']
+        self.db.sql('''INSERT INTO `tabCRM Lead`
+            (name, sr_assignment_stage, sr_dedupe_stage, sr_dedupe_result)
+            VALUES ('L', 'Waiting for Dedupe', 'Completed', 'Primary')''')
+        self.a.commit()
+        other = Database(self.b)
+        # The notification worker has already read L under REPEATABLE READ.
+        other.sql('SELECT name FROM `tabCRM Lead`')
+        settings = frappe._dict(queue_enabled=1, enable_dedupe_readiness_check=1,
+                                dedupe_required_stage="Completed", dedupe_allowed_results="Primary")
+        with (
+            patch('new_assignement_system.engine.context.lead_fields', return_value=columns),
+            patch.object(jobs, 'set_assignment_state'),
+            patch.object(queue, 'enqueue_lead', side_effect=lambda *args, **kw:
+                         self.db.sql("UPDATE `tabCRM Lead` SET sr_assignment_stage='Queued'") or 'Q') as enqueue,
+        ):
+            # The periodic scan claims L first, the notification races and retries.
+            with patch.object(frappe, 'db', self.db):
+                self.assertEqual(jobs._release_waiting(['L'], settings), 1)
+            with patch.object(frappe, 'db', other):
+                self.assertEqual(jobs._release_waiting(['L'], settings, completed_only=True), 0)
+                self.a.commit()
+                self.assertEqual(jobs._release_waiting(['L'], settings, completed_only=True), 0)
+            enqueue.assert_called_once()
         self.b.rollback()

@@ -33,6 +33,8 @@ doc_events = {
 	},
 }
 
+crm_lead_dedupe_primary_ready = "new_assignement_system.jobs.enqueue_completed_primaries"
+
 scheduler_events = {
 	"cron": {
 		"* * * * *": [

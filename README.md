@@ -8,6 +8,23 @@ records such as ToDo and DocShare through a central assignment service.
 Assignment rules contain their own user pool. A user is eligible only when the
 user account is enabled and an active, non-expired Frappe session exists.
 
+## Assignment after deduplication
+
+When both updated apps are installed, the dedupe scheduler sends the names of
+waiting primary leads after the merge transaction commits. The assignment worker
+uses the configured default queue. It rechecks ownership, assignment stage and
+dedupe readiness before creating an Insert item. A single new item runs in the
+same worker after the queue record commits. The periodic scan still recovers
+missed notifications and pending work. The dedupe delay and capacity backoff
+remain in effect.
+
+Deploy both apps, refresh the Frappe hook cache and restart workers and the
+scheduler. Verify a new matching lead reaches Completed / Primary, has one
+successful Insert assignment and has one open ToDo for its owner. Compare
+dedupe completion time with assignment queue creation time. Repeat with a
+duplicate and check the configured primary policy. Drain pending
+release_completed_primaries jobs before rolling assignment workers back.
+
 ## Manual bulk assignments
 
 The existing inline limit and permission checks still apply. Requests above the

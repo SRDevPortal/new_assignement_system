@@ -161,6 +161,29 @@ def process_due_short_queue(limit: int | None = None) -> None:
 		enqueue_queue_item(queue_name, queue=settings.default_queue)
 
 
+def _can_release_primaries(settings) -> bool:
+	return all(cint(settings.get(key)) for key in (
+		"enabled", "auto_assign_on_insert", "queue_enabled", "enable_dedupe_readiness_check",
+	))
+
+
+def enqueue_completed_primaries(names: list[str]) -> None:
+	"""Called after dedupe commits. Avoid running assignment inside the merge worker."""
+	settings = get_settings()
+	if names and _can_release_primaries(settings):
+		frappe.enqueue(
+			"new_assignement_system.jobs.release_completed_primaries",
+			queue=settings.default_queue, timeout=300, names=list(dict.fromkeys(names)),
+		)
+
+
+def release_completed_primaries(names: list[str]) -> int:
+	settings = get_settings()
+	if not _can_release_primaries(settings):
+		return 0
+	return _release_waiting(names, settings, completed_only=True)
+
+
 def release_assignment_waiting_leads(limit: int | None = None) -> int:
 	"""Independently release leads whose configured readiness fields now allow assignment."""
 	settings = get_settings()
@@ -183,29 +206,59 @@ def release_assignment_waiting_leads(limit: int | None = None) -> int:
 		{"now": now_datetime(), "limit": limit},
 		as_dict=True,
 	)
+	return _release_waiting([item.name for item in rows], settings)
+
+
+def _release_waiting(names, settings, *, completed_only=False) -> int:
+	from new_assignement_system.engine.queue import enqueue_lead
+
 	released = 0
-	for item in rows:
-		if not frappe.db.exists("CRM Lead", item.name):
+	for name in names:
+		# A periodic scan and the completion job can see the same lead.
+		# Lock before checking its current stage, even with an old SQL snapshot.
+		try:
+			row = get_lead_context(name, for_update=True)
+		except (frappe.QueryTimeoutError, frappe.DoesNotExistError):
 			continue
-		row = get_lead_context(item.name)
+		if row.get("lead_owner"):
+			continue
+		stage = row.get("sr_assignment_stage")
+		if completed_only:
+			if (
+				stage != "Waiting for Dedupe"
+				or row.get("sr_dedupe_stage") != "Completed"
+				or row.get("sr_dedupe_result") != "Primary"
+			):
+				continue
+		elif stage not in ("Waiting for Dedupe", "Waiting for Agent", "Capacity Hold"):
+			continue
 		allowed, terminal, reason = evaluate_assignment_readiness(row, settings)
 		if not allowed:
 			set_assignment_state(
-				item.name,
+				name,
 				"Skipped Duplicate" if terminal else "Waiting for Dedupe",
 				reason=reason,
 				retry_seconds=None if terminal else int(settings.assignment_readiness_retry_seconds or 60),
 			)
 			continue
 
-		set_assignment_state(item.name, "Ready", reason="Assignment prerequisites are ready")
-		if cint(settings.queue_enabled):
-			from new_assignement_system.engine.queue import enqueue_lead
+		if completed_only and len(names) == 1:
+			# Already on the configured assignment worker. Commit the pending item
+			# before claiming it so the due scan can recover an interrupted job.
+			# Never take over older work, including a capacity retry.
+			item = enqueue_lead(name, event_type="Insert", process_now=False, new_only=True)
+			if not item:
+				return 0
+			frappe.db.commit()
+			process_assignment_queue_item(item)
+			return 1
 
-			if enqueue_lead(item.name, event_type="Insert", process_now=True):
+		set_assignment_state(name, "Ready", reason="Assignment prerequisites are ready")
+		if cint(settings.queue_enabled):
+			if enqueue_lead(name, event_type="Insert", process_now=True):
 				released += 1
 		else:
-			auto_assign_lead(item.name, event_type="Insert")
+			auto_assign_lead(name, event_type="Insert")
 			released += 1
 	return released
 

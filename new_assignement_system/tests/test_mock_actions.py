@@ -69,7 +69,7 @@ class TestAssignmentMockActions(TestCase):
 			patch("new_assignement_system.jobs._reconcile_owned_primary_states"),
 			patch(
 				"new_assignement_system.jobs.get_lead_context",
-				return_value=frappe._dict(sr_dedupe_stage="Completed", sr_dedupe_result="Primary"),
+				return_value=frappe._dict(sr_assignment_stage="Waiting for Dedupe", sr_dedupe_stage="Completed", sr_dedupe_result="Primary"),
 			),
 			patch("new_assignement_system.jobs.evaluate_assignment_readiness", return_value=(True, False, None)),
 			patch("new_assignement_system.jobs.set_assignment_state") as set_state,

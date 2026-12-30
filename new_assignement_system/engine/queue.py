@@ -22,6 +22,7 @@ def enqueue_lead(
 	rule: str | None = None,
 	process_now: bool = True,
 	international_preview: bool = False,
+	new_only: bool = False,
 ) -> str | None:
 	if not frappe.db.exists("DocType", QUEUE_DOCTYPE):
 		return None
@@ -38,7 +39,7 @@ def enqueue_lead(
 		order_by="creation asc",
 	)
 	if existing:
-		return existing
+		return None if new_only else existing
 
 	row = get_lead_context(lead)
 	doc = frappe.get_doc(
