@@ -50,3 +50,44 @@ def install(target='assignment', apply=False):
     finally:
         frappe.db.sql('SET SESSION lock_wait_timeout=%s',(old,))
     return {'target':target,'status':'created'}
+
+
+# Review flags change on manual edits, imports, merges and direct SQL updates.
+# Derive eligibility in MariaDB so these paths cannot drift out of sync.
+REVIEW_CONDITION = """ifnull(lead_owner, '') != ''
+    and (sr_dedupe_result = 'Duplicate' or sr_is_duplicate = 1 or sr_is_archived = 1)
+    and ifnull(sr_assignment_stage, '') != 'Review Required'"""
+
+
+def duplicate_index_ready():
+    """Use the ordinary predicate until both the column and index are verified."""
+    if getattr(frappe.db, "db_type", None) != "mariadb":
+        return False
+    try:
+        return review_duplicates()["status"] == "already_present"
+    except ValueError:
+        return False
+
+
+def review_duplicates(apply=False):
+    """Optional MariaDB index for the minute worker. No writes by default."""
+    if type(apply) is not bool or frappe.db.db_type != "mariadb":
+        raise ValueError("MariaDB and boolean apply required")
+    fields = frappe.db.sql("SHOW FULL COLUMNS FROM `tabCRM Lead` WHERE Field = 'nas_review_due_v1'", as_dict=True)
+    if fields and (fields[0].Field != 'nas_review_due_v1' or fields[0].Comment != 'NAS duplicate review v1'
+                   or 'VIRTUAL' not in fields[0].Extra):
+        raise ValueError("Unexpected review column definition")
+    existing = frappe.db.has_index('tabCRM Lead', 'idx_nas_review_due_v1')
+    if existing:
+        if not fields or [r[4] for r in existing] != ['nas_review_due_v1', 'modified']:
+            raise ValueError("Unexpected review index definition")
+        return {"status": "already_present"}
+    if not apply:
+        return {"status": "planned"}
+    if not fields:
+        frappe.db.sql(f"""ALTER TABLE `tabCRM Lead` WAIT 5 ADD COLUMN nas_review_due_v1
+            TINYINT AS (IF({REVIEW_CONDITION},1,0)) VIRTUAL COMMENT 'NAS duplicate review v1',
+            ALGORITHM=INPLACE, LOCK=NONE""")
+    frappe.db.sql("""ALTER TABLE `tabCRM Lead` WAIT 5
+        ADD INDEX idx_nas_review_due_v1 (nas_review_due_v1, modified), ALGORITHM=INPLACE, LOCK=NONE""")
+    return {"status": "created"}

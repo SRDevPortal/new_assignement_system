@@ -44,3 +44,27 @@ class WorkerIndexTests(TestCase):
         with patch.object(frappe,'db',db),self.assertRaises(RuntimeError):
             indexes.install(apply=True)
         self.assertEqual(db.sql.call_args.args,('SET SESSION lock_wait_timeout=%s',(90,)))
+
+    def test_duplicate_review_is_opt_in_and_name_collision_fails_closed(self):
+        db = MagicMock(db_type="mariadb")
+        db.sql.return_value = []
+        db.has_index.return_value = []
+        with patch.object(frappe, "db", db):
+            self.assertEqual(indexes.review_duplicates()["status"], "planned")
+            db.sql.assert_called_once()
+            db.sql.return_value = [frappe._dict(Field="nas_review_due_v1", Comment="", Extra="")]
+            with self.assertRaises(ValueError):
+                indexes.review_duplicates(True)
+            self.assertFalse(any("ALTER" in c.args[0] for c in db.sql.call_args_list))
+
+    def test_duplicate_worker_requires_the_expected_generated_column(self):
+        db = MagicMock(db_type="mariadb")
+        db.has_index.return_value = [(None,) * 4 + (name,) for name in ("nas_review_due_v1", "modified")]
+        with patch.object(frappe, "db", db):
+            db.sql.return_value = []
+            self.assertFalse(indexes.duplicate_index_ready())
+            db.sql.return_value = [frappe._dict(Field="nas_review_due_v1", Comment="NAS duplicate review v1",
+                                               Extra="VIRTUAL GENERATED")]
+            self.assertTrue(indexes.duplicate_index_ready())
+            db.has_index.return_value.reverse()
+            self.assertFalse(indexes.duplicate_index_ready())

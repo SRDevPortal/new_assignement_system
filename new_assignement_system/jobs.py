@@ -266,22 +266,12 @@ def _release_waiting(names, settings, *, completed_only=False) -> int:
 def _reconcile_assigned_duplicates(limit: int) -> int:
 	if not frappe.db.has_column("CRM Lead", "sr_dedupe_result"):
 		return 0
+	from new_assignement_system.maintenance.worker_indexes import REVIEW_CONDITION, duplicate_index_ready
+	condition = "nas_review_due_v1 = 1" if duplicate_index_ready() else REVIEW_CONDITION
 	rows = frappe.db.sql(
-		"""
-		select name
-		from `tabCRM Lead`
-		where ifnull(lead_owner, '') != ''
-		  and (
-			ifnull(sr_dedupe_result, '') = 'Duplicate'
-			or ifnull(sr_is_duplicate, 0) = 1
-			or ifnull(sr_is_archived, 0) = 1
-		  )
-		  and ifnull(sr_assignment_stage, '') != 'Review Required'
-		order by modified asc
-		limit %(limit)s
-		""",
-		{"limit": limit},
-		as_dict=True,
+		f"""select name from `tabCRM Lead`
+		where {condition} order by modified asc limit %(limit)s""",
+		{"limit": limit}, as_dict=True,
 	)
 	for row in rows:
 		set_assignment_state(
